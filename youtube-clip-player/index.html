@@ -105,6 +105,25 @@ main{flex:1 1 auto;min-height:0;padding-top:14px}
   gap:9px;color:#8A8A87;background:#141414;font-size:13px;text-align:center;padding:22px;z-index:2;
 }
 .player-err{display:none;background:rgba(14,14,14,.96)}
+/* 불러오는 중 — 플레이어가 준비될 때까지 */
+.player-loading{
+  position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+  gap:10px;color:#A9A7A2;background:#141414;font-size:13px;text-align:center;padding:22px;z-index:3;
+}
+.player-loading b{color:#E4E3E1;font-size:14px;font-weight:600}
+.player-loading .pl-sub{color:#8E8D8A;max-width:420px;line-height:1.6;font-size:12.5px}
+.player-loading .pl-sub:empty{display:none}
+.player-loading .spin{
+  width:26px;height:26px;border-radius:50%;
+  border:2.5px solid rgba(255,255,255,.16);border-top-color:#fff;animation:plspin .8s linear infinite;
+}
+.player-loading.slow .spin{display:none}
+.player-loading .btn{background:#2A2A28;border-color:#3B3B38;color:#E4E3E1}
+.player-loading .btn:hover{background:#3A3A37}
+.player-loading .btn[hidden]{display:none}
+@keyframes plspin{to{transform:rotate(360deg)}}
+html.has-data #viewEmpty{display:none}
+html.has-data #viewLoading{display:flex}
 .player-err.on{display:flex}
 .player-empty b,.player-err b{color:#E4E3E1;font-size:15px;font-weight:600}
 .player-err .msg{color:#B3B2AF;max-width:440px;line-height:1.6}
@@ -414,6 +433,13 @@ body.big .btn.solid:hover{background:#E8E6E2;border-color:#E8E6E2}
   .side{max-height:60vh}
 }
 </style>
+<link rel="preconnect" href="https://www.youtube.com">
+<link rel="preconnect" href="https://i.ytimg.com">
+<script>
+/* 주소에 재생목록(d=)이 실려 있으면, 화면이 그려지기 전에 표시해 둔다.
+   그래야 플레이어를 기다리는 동안 '구간이 없다'는 안내가 잠깐도 보이지 않는다. */
+if (/[#?&]d=/.test(location.hash + location.search)) document.documentElement.classList.add('has-data');
+</script>
 </head>
 <body>
 
@@ -444,6 +470,12 @@ body.big .btn.solid:hover{background:#E8E6E2;border-color:#E8E6E2}
       <div class="stage">
         <div class="player-box">
           <div id="viewPlayer"></div>
+          <div class="player-loading" id="viewLoading">
+            <span class="spin"></span>
+            <b class="pl-msg">영상을 불러오는 중입니다</b>
+            <span class="pl-sub"></span>
+            <div class="row"><button type="button" class="btn" data-reload hidden>새로고침</button></div>
+          </div>
           <div class="player-empty" id="viewEmpty">
             <b>아직 재생할 구간이 없어요</b>
             <span>편집 모드에서 유튜브 URL과 시작·종료 시간을 넣으면 여기에서 이어 볼 수 있어요.</span>
@@ -491,6 +523,12 @@ body.big .btn.solid:hover{background:#E8E6E2;border-color:#E8E6E2}
       <div class="stage">
         <div class="player-box">
           <div id="editPlayer"></div>
+          <div class="player-loading" id="editLoading">
+            <span class="spin"></span>
+            <b class="pl-msg">영상을 불러오는 중입니다</b>
+            <span class="pl-sub"></span>
+            <div class="row"><button type="button" class="btn" data-reload hidden>새로고침</button></div>
+          </div>
           <div class="player-empty" id="editEmpty">
             <b>미리보기</b>
             <span>우측에서 유튜브 URL과 시작·종료 시간을 입력하면 여기에서 바로 확인할 수 있어요.</span>
@@ -1061,6 +1099,7 @@ function toast(msg){
    3. YouTube 플레이어
    ========================================================= */
 var ytReady = false, ytWaiters = [];
+var ytFailed = false;   /* 유튜브 스크립트 자체를 받지 못했는지 */
 function onYouTubeIframeAPIReady(){
   ytReady = true;
   while (ytWaiters.length) ytWaiters.shift()();
@@ -1083,6 +1122,7 @@ var ERR_SUB = { 101: EMBED_SUB, 150: EMBED_SUB };
 function Deck(hostId, emptyId, errId, onChange){
   this.hostId = hostId;
   this.emptyId = emptyId;
+  this.loadingId = String(emptyId).replace(/Empty$/, 'Loading');
   this.errId = errId;
   this.onChange = onChange || function(){};
   this.player = null;
@@ -1170,15 +1210,47 @@ Deck.prototype.init = function(cb){
   });
 };
 
+/* ---- 플레이어 위에 덮는 안내 화면 ----
+   구간은 있는데 플레이어가 아직 준비되지 않았으면 '불러오는 중'을,
+   구간 자체가 없을 때만 '재생할 구간이 없어요'를 보인다.
+   준비가 12초 넘게 늦어지면 연결 지연 안내와 새로고침 버튼으로 바꾼다. */
+Deck.prototype._empty = function(on){
+  var el = document.getElementById(this.emptyId);
+  if (el) el.style.display = on ? 'flex' : 'none';
+};
+Deck.prototype._loading = function(on){
+  var el = document.getElementById(this.loadingId);
+  if (!el) return;
+  el.style.display = on ? 'flex' : 'none';
+  clearTimeout(this._slowTimer);
+  if (on){
+    var self = this;
+    if (!ytFailed) this._loadingSlow(false);
+    this._slowTimer = setTimeout(function(){ if (!self.ready) self._loadingSlow(true); }, 12000);
+  }
+};
+Deck.prototype._loadingSlow = function(slow){
+  var el = document.getElementById(this.loadingId);
+  if (!el) return;
+  el.classList.toggle('slow', !!slow);
+  el.querySelector('.pl-msg').textContent = slow ? '유튜브 연결이 지연되고 있습니다' : '영상을 불러오는 중입니다';
+  el.querySelector('.pl-sub').textContent = slow ? '인터넷 연결 상태를 확인한 뒤 새로고침해 주십시오.' : '';
+  var b = el.querySelector('[data-reload]');
+  if (b) b.hidden = !slow;
+};
+
 /**
  * 재생하지 않고 해당 구간의 시작 지점 화면만 띄워 둠.
  */
 Deck.prototype.preview = function(queue, pos){
   this.queue = queue || [];
   this.chain = true;
-  if (!this.queue.length) return;
+  if (!this.queue.length){ this._loading(false); this._empty(true); return; }
   pos = Math.max(0, Math.min(pos || 0, this.queue.length - 1));
-  if (!this.ready){ this.pending = pos; this.pendingKind = 'preview'; this.init(); return; }
+  if (!this.ready){
+    this._empty(false); this._loading(true);
+    this.pending = pos; this.pendingKind = 'preview'; this.init(); return;
+  }
   this._cue(pos);
 };
 
@@ -1196,7 +1268,7 @@ Deck.prototype._cue = function(pos){
     this.player.mute();
     this.player.loadVideoById({ videoId: item.videoId, startSeconds: item.start });
   } catch(err){ this.previewing = false; return; }
-  document.getElementById(this.emptyId).style.display = 'none';
+  this._empty(false); this._loading(false);
   this.onChange(this.pos, item);
   clearTimeout(this._pvTimer);
   this._pvTimer = setTimeout(function(){        /* 자동재생이 막힌 경우의 대비 */
@@ -1212,7 +1284,7 @@ Deck.prototype.play = function(queue, pos, chain){
   this.chain = chain !== false;
   if (!this.queue.length){ toast('재생할 구간이 없어요. URL을 먼저 입력해 주세요'); return; }
   pos = Math.max(0, Math.min(pos || 0, this.queue.length - 1));
-  if (!this.ready){ this.pending = pos; this.init(); return; }
+  if (!this.ready){ this._empty(false); this._loading(true); this.pending = pos; this.init(); return; }
   this._go(pos);
 };
 
@@ -1229,7 +1301,7 @@ Deck.prototype._go = function(pos){
   var opt = { videoId: item.videoId, startSeconds: item.start };
   if (item.end !== null) opt.endSeconds = item.end + 0.4;
   try { this.player.loadVideoById(opt); } catch(err){ return; }
-  document.getElementById(this.emptyId).style.display = 'none';
+  this._empty(false); this._loading(false);
   this._startTick();
   this.onChange(this.pos, item);
 };
@@ -1297,7 +1369,8 @@ Deck.prototype.stop = function(){
   this.pos = -1;
   this.onChange(-1, null);
   if (this.queue.length && this.ready) this._cue(0);
-  else showEl(this.emptyId, true);
+  else if (this.queue.length){ this._empty(false); this._loading(true); }
+  else { this._loading(false); this._empty(true); }
 };
 
 /** 목록 자체를 비울 때 (불러오기·초기화) */
@@ -1310,7 +1383,7 @@ Deck.prototype.reset = function(){
   this.queue = [];
   this.pos = -1;
   this.onChange(-1, null);
-  showEl(this.emptyId, true);
+  this._loading(false); this._empty(true);
 };
 Deck.prototype.pause = function(){
   clearInterval(this.timer);
@@ -2048,6 +2121,7 @@ onEl('btnApplyJson', 'click', function(){
       catch(err){ toast('링크 데이터 형식 오류: ' + err.message); }
     }
     if (!loaded){
+      document.documentElement.classList.remove('has-data');
       state.title = '유튜브 구간 재생';
       setVal('pageTitle', state.title);
       state.clips = [ newClip('') ];
@@ -2083,6 +2157,9 @@ onEl('btnApplyJson', 'click', function(){
   }
 
   onEl('fatalReload', 'click', function(){ location.reload(); });
+  document.addEventListener('click', function(e){
+    if (e.target.closest && e.target.closest('[data-reload]')) location.reload();
+  });
   onEl('fatalClose', 'click', function(){ var b = $id('fatal'); if (b) b.classList.remove('on'); });
 
   /* 워치독 — 비동기 문제로 화면이 비어 버린 경우까지 잡는다 */
@@ -2097,7 +2174,10 @@ onEl('btnApplyJson', 'click', function(){
 
   var sc = document.createElement('script');
   sc.src = 'https://www.youtube.com/iframe_api';
-  sc.onerror = function(){ showFatal('유튜브 플레이어 스크립트를 불러오지 못했습니다. 네트워크를 확인해 주세요.'); };
+  sc.onerror = function(){
+    ytFailed = true;
+    try { viewDeck._loadingSlow(true); editDeck._loadingSlow(true); } catch(e){}
+  };
   document.head.appendChild(sc);
 })();
 
